@@ -1,0 +1,36 @@
+# Mouse Clicker
+
+A small desktop app that rapidly clicks your mouse until you press the **space bar**.
+
+## How to use
+
+1. Set **clicks per second**, the **mouse button**, and a **start delay**.
+2. Press **Start** (or **F6** from anywhere).
+3. During the countdown, move your mouse to where you want to click.
+4. Press **SPACE** (or **ESC**) at any time to stop.
+
+Clicks happen wherever the mouse pointer is. The window stays on top so you can see the status.
+
+## Get the Windows .exe (no Python needed)
+
+Every push builds a Windows executable with GitHub Actions:
+
+1. Open the repo's **Actions** tab → **Build Windows EXE** → latest run.
+2. Download the **MouseClicker-windows** artifact, unzip, and run `MouseClicker.exe`.
+
+Windows SmartScreen may warn because the exe isn't signed; choose **More info → Run anyway**.
+
+## Run from source
+
+Requires Python 3.9+.
+
+```bash
+pip install -r requirements.txt
+python mouseclicker.py
+```
+
+On macOS, grant your terminal (or the app) **Accessibility** and **Input Monitoring** permissions in System Settings → Privacy & Security, otherwise clicks and the space-bar stop key won't work.
+
+## Note
+
+Pressing space while clicking also types a space into whatever app is focused — that's expected, since the key isn't blocked.
