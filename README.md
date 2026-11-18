@@ -2,14 +2,16 @@
 
 A small desktop app that rapidly clicks your mouse until you press the **space bar**.
 
+![Mouse Clicker: standby, arming, firing, complete](docs/preview.png)
+
 ## How to use
 
-1. Set **clicks per second**, the **mouse button**, and a **start delay**.
-2. Press **Start** (or **F6** from anywhere).
+1. Set the **click rate** (clicks per second), the **trigger** (mouse button), and the **arm delay**.
+2. Press **ENGAGE** (or **F6** from anywhere).
 3. During the countdown, move your mouse to where you want to click.
 4. Press **SPACE** (or **ESC**) at any time to stop.
 
-Clicks happen wherever the mouse pointer is. The window stays on top so you can see the status.
+Clicks happen wherever the mouse pointer is. The window stays on top, and the circular display shows the countdown, live click count and measured rate.
 
 ## Get the Windows .exe (no Python needed)
 
