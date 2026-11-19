@@ -6,7 +6,7 @@ A small desktop app that rapidly clicks your mouse until you press the **space b
 
 ## How to use
 
-1. Set the **click rate** (clicks per second), the **trigger** (mouse button), and the **arm delay**.
+1. Set the **click rate** (clicks per second, 1–200), the **trigger** (mouse button), and the **arm delay** (seconds, 0–30). Type a number into the box, or use the − / + buttons, the mouse wheel, or the ↑ / ↓ keys.
 2. Press **ENGAGE** (or **F6** from anywhere).
 3. During the countdown, move your mouse to where you want to click.
 4. Press **SPACE** (or **ESC**) at any time to stop.

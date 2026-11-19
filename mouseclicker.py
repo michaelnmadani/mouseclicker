@@ -159,16 +159,36 @@ class Stepper(tk.Frame):
                  anchor="w", width=16).grid(row=0, column=0, sticky="w")
         self.minus = self._arrow("−", -1, ui)
         self.minus.grid(row=0, column=1)
-        self.display = tk.Label(self, bg=BG, fg=CYAN, font=(mono, 13, "bold"),
-                                width=7, highlightthickness=1,
-                                highlightbackground=DIM)
-        self.display.grid(row=0, column=2, padx=4, ipady=2)
+
+        # Typeable field: [ 20  CPS ] inside one glowing box.
+        self.box = tk.Frame(self, bg=BG, highlightthickness=1,
+                            highlightbackground=DIM, highlightcolor=CYAN)
+        self.box.grid(row=0, column=2, padx=4)
+        self.text = tk.StringVar()
+        digits = len(str(hi))
+        vcmd = (self.register(lambda s: s == "" or (s.isdigit() and len(s) <= digits)), "%P")
+        self.entry = tk.Entry(self.box, textvariable=self.text, width=4,
+                              justify="right", bg=BG, fg=CYAN, insertbackground=CYAN,
+                              selectbackground=mix(BG, CYAN, 0.4), selectforeground=TEXT,
+                              relief="flat", bd=0, highlightthickness=0,
+                              font=(mono, 13, "bold"), validate="key", validatecommand=vcmd)
+        self.entry.pack(side="left", padx=(6, 2), ipady=2)
+        tk.Label(self.box, text=unit, bg=BG, fg=MUTED, width=3, anchor="w",
+                 font=(mono, 9, "bold")).pack(side="left", padx=(0, 6))
+
         self.plus = self._arrow("+", +1, ui)
         self.plus.grid(row=0, column=3)
-        self.display.bind("<MouseWheel>",
-                          lambda e: self.step(1 if e.delta > 0 else -1))
-        self.display.bind("<Button-4>", lambda e: self.step(1))
-        self.display.bind("<Button-5>", lambda e: self.step(-1))
+
+        self.entry.bind("<Return>", lambda e: (self.commit(), self.winfo_toplevel().focus_set()))
+        self.entry.bind("<KP_Enter>", lambda e: (self.commit(), self.winfo_toplevel().focus_set()))
+        self.entry.bind("<FocusOut>", lambda e: self.commit())
+        self.entry.bind("<FocusIn>", lambda e: self.entry.select_range(0, "end"))
+        self.entry.bind("<Up>", lambda e: self.step(1))
+        self.entry.bind("<Down>", lambda e: self.step(-1))
+        for w in (self.entry, self.box):
+            w.bind("<MouseWheel>", lambda e: self.step(1 if e.delta > 0 else -1))
+            w.bind("<Button-4>", lambda e: self.step(1))
+            w.bind("<Button-5>", lambda e: self.step(-1))
         self.render()
 
     def _arrow(self, text, direction, ui):
@@ -190,12 +210,21 @@ class Stepper(tk.Frame):
             self.after_cancel(self._repeat_job)
             self._repeat_job = None
 
+    def commit(self):
+        """Apply whatever was typed, clamped to the allowed range."""
+        typed = self.text.get().strip()
+        if typed.isdigit():
+            self.value = max(self.lo, min(self.hi, int(typed)))
+        self.render()
+        return self.value
+
     def step(self, direction):
+        self.commit()
         self.value = max(self.lo, min(self.hi, self.value + direction))
         self.render()
 
     def render(self):
-        self.display.config(text=f"{self.value:03d} {self.unit}")
+        self.text.set(str(self.value))
 
 
 class Segmented(tk.Frame):
@@ -314,7 +343,11 @@ class App:
         if self.clicker.running:
             return
         self.rate_samples.clear()
-        self.clicker.start(BUTTONS[self.button.value], self.cps.value, self.delay.value)
+        # Pick up any value still being typed, and take focus out of the
+        # field so keystrokes don't land in it while clicking.
+        cps, delay = self.cps.commit(), self.delay.commit()
+        self.root.focus_set()
+        self.clicker.start(BUTTONS[self.button.value], cps, delay)
 
     def stop(self):
         self.clicker.stop()
