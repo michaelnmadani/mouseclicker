@@ -13,14 +13,40 @@ A small desktop app that rapidly clicks your mouse until you press the **space b
 
 Clicks happen wherever the mouse pointer is. The window stays on top, and the circular display shows the countdown, live click count and measured rate.
 
-## Get the Windows .exe (no Python needed)
+## Install on Windows
 
-Every push builds a Windows executable with GitHub Actions:
+Download **MouseClickerSetup.exe** from the latest
+[release](https://github.com/michaelnmadani/mouseclicker/releases/latest) and run it.
 
-1. Open the repo's **Actions** tab → **Build Windows EXE** → latest run.
-2. Download the **MouseClicker-windows** artifact, unzip, and run `MouseClicker.exe`.
+The setup program is small: it downloads the newest `MouseClicker.exe` from the
+latest GitHub Release, checks its SHA-256 against the published checksum, and
+installs it for your user account (no admin rights needed) with a Start menu
+shortcut, an optional desktop shortcut and an uninstaller. Run setup again at
+any time to upgrade to the newest version.
 
-Windows SmartScreen may warn because the exe isn't signed; choose **More info → Run anyway**.
+Windows SmartScreen may warn because the installer isn't signed yet; choose
+**More info → Run anyway**.
+
+> The installer downloads anonymously, so the release has to be readable without
+> signing in. That means a **public** repository (or a public releases repository).
+
+### Publishing a new version
+
+Tag a commit and push the tag:
+
+```bash
+git tag v1.3.0
+```
+```bash
+git push origin v1.3.0
+```
+
+GitHub Actions builds the app and the installer and publishes a release with
+`MouseClickerSetup.exe`, `MouseClicker.exe` and `MouseClicker.exe.sha256`.
+Everyone who runs the installer from then on gets the new version.
+
+Every ordinary push also builds all three files as a run artifact
+(**Actions → Build Windows EXE → MouseClicker-windows**) without publishing anything.
 
 ## Run from source
 
