@@ -15,26 +15,26 @@ Clicks happen wherever the mouse pointer is. The window stays on top, and the ci
 
 ## Install on Windows
 
-Mouse Clicker will be sold through the store on Mike's website. Buyers get
-**MouseClickerSetup.exe**, a small installer that downloads the newest
-`MouseClicker.exe`, checks its SHA-256 against the published checksum, and
-installs it for the current user (no admin rights needed) with a Start menu
-shortcut, an optional desktop shortcut and an uninstaller. Running setup again
-upgrades to the newest version.
+Mouse Clicker is free. Get **MouseClickerSetup.exe** from the Software section of
+Mike's website. It's a small installer that downloads the newest
+`MouseClicker.exe` from this repo's latest GitHub Release, checks its SHA-256
+against the published checksum, and installs it for the current user (no admin
+rights needed). It adds a Start menu shortcut, an optional desktop shortcut and
+an uninstaller. Run setup again any time to upgrade to the newest version.
 
-This repository stays **private**. Right now `installer/MouseClickerSetup.iss`
-points at this repo's public "latest release" URL, which a private repo doesn't
-serve. When the store is built, the installer will ask for the buyer's license
-key and download through the store instead. The store checks the key, then
-fetches the latest release from this repo with a read-only token. Until then,
-test builds come from the Actions artifacts (below).
+The app isn't code-signed, so Windows SmartScreen may show "Windows protected
+your PC". Choose **More info → Run anyway**. The warning fades as more people
+install it without problems.
 
-Windows SmartScreen may warn because the installer isn't signed yet; choose
-**More info → Run anyway**.
+> The installer downloads without signing in, so this repository's releases must
+> be public for it to work.
 
-### Publishing a new version
+## Releasing
 
-Tag a commit and push the tag:
+There are two kinds of release, published by pushing a tag. GitHub Actions does
+the rest.
+
+**A new app version** (any time you change the app):
 
 ```bash
 git tag v1.3.0
@@ -43,12 +43,27 @@ git tag v1.3.0
 git push origin v1.3.0
 ```
 
-GitHub Actions builds the app and the installer and publishes a release with
-`MouseClickerSetup.exe`, `MouseClicker.exe` and `MouseClicker.exe.sha256`.
-Once the store is live, everyone who runs the installer from then on gets the new version.
-Releases in a private repo stay private; publishing one doesn't make the app downloadable.
+This publishes `MouseClicker.exe`, `MouseClicker.exe.sha256` and `version.txt`
+as the **latest** release. Everyone who runs the installer from then on gets it.
 
-Every ordinary push also builds all three files as a run artifact
+**A new installer** (only when `installer/MouseClickerSetup.iss` changes):
+
+```bash
+git tag installer-v2
+```
+```bash
+git push origin installer-v2
+```
+
+This publishes `MouseClickerSetup.exe` in its own release, never marked
+latest. SmartScreen builds trust per file, so leaving the installer unchanged
+between app versions keeps the trust it has earned.
+
+**After each app release**, submit the new `MouseClicker.exe` to Microsoft as a
+software developer at <https://www.microsoft.com/wdsi/filesubmission>. This
+clears false virus detections, which apps built with PyInstaller often get.
+
+Every ordinary push also builds all of the files as a run artifact
 (**Actions → Build Windows EXE → MouseClicker-windows**) without publishing anything.
 
 ## Run from source

@@ -5,11 +5,17 @@
 ; checks it against the published SHA-256, and installs it for the current
 ; user (no admin rights needed). Running setup again upgrades in place.
 ;
-; Build:  iscc /DMyAppVersion=1.2.0 installer\MouseClickerSetup.iss
+; The installer is versioned separately from the app and is meant to stay
+; byte-for-byte the same across app releases: Windows SmartScreen builds
+; reputation per file, so an unchanging setup file keeps the reputation it has
+; earned. Only rebuild it (tag installer-vN) when this script changes.
+;
+; Build:  iscc /DInstallerVersion=1 installer\MouseClickerSetup.iss
 
 #define MyAppName "Mouse Clicker"
-#ifndef MyAppVersion
-  #define MyAppVersion "0.0.0"
+#define AppGuid "6E7B2F0A-3C1D-4B8E-9A55-2D7C41F0B9E3"
+#ifndef InstallerVersion
+  #define InstallerVersion "0"
 #endif
 #define MyAppExe "MouseClicker.exe"
 #ifndef ReleaseBaseUrl
@@ -18,9 +24,11 @@
 #endif
 
 [Setup]
-AppId={{6E7B2F0A-3C1D-4B8E-9A55-2D7C41F0B9E3}
+AppId={{{#AppGuid}}
 AppName={#MyAppName}
-AppVersion={#MyAppVersion}
+; The real app version is written to Apps & features after install (see [Code]).
+AppVersion=latest
+VersionInfoVersion={#InstallerVersion}
 AppVerName={#MyAppName}
 AppPublisher=Mike Madani
 DefaultDirName={localappdata}\Programs\{#MyAppName}
@@ -58,6 +66,7 @@ Filename: "{app}\{#MyAppExe}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; F
 [Code]
 var
   DownloadPage: TDownloadWizardPage;
+  InstalledVersion: String;
 
 function OnDownloadProgress(const Url, FileName: String; const Progress, ProgressMax: Int64): Boolean;
 begin
@@ -68,6 +77,16 @@ procedure InitializeWizard;
 begin
   DownloadPage := CreateDownloadPage('Downloading {#MyAppName}',
     'Getting the latest version from GitHub...', @OnDownloadProgress);
+end;
+
+function ReadFirstLine(const FileName: String): String;
+var
+  Lines: TArrayOfString;
+begin
+  Result := '';
+  if LoadStringsFromFile(ExpandConstant('{tmp}\') + FileName, Lines) and
+     (GetArrayLength(Lines) > 0) then
+    Result := Trim(Lines[0]);
 end;
 
 { The release publishes "<sha256>  MouseClicker.exe" next to the exe. }
@@ -100,7 +119,9 @@ begin
     try
       DownloadPage.Clear;
       DownloadPage.Add('{#ReleaseBaseUrl}{#MyAppExe}.sha256', '{#MyAppExe}.sha256', '');
+      DownloadPage.Add('{#ReleaseBaseUrl}version.txt', 'version.txt', '');
       DownloadPage.Download;
+      InstalledVersion := Copy(ReadFirstLine('version.txt'), 1, 32);
 
       Expected := ReadExpectedHash();
       if Length(Expected) <> 64 then
@@ -123,4 +144,13 @@ begin
   finally
     DownloadPage.Hide;
   end;
+end;
+
+{ Show the version that was actually downloaded in Settings > Apps. }
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if (CurStep = ssDone) and (InstalledVersion <> '') then
+    RegWriteStringValue(HKA,
+      'Software\Microsoft\Windows\CurrentVersion\Uninstall\{' + '{#AppGuid}' + '}_is1',
+      'DisplayVersion', InstalledVersion);
 end;
