@@ -15,20 +15,22 @@ Clicks happen wherever the mouse pointer is. The window stays on top, and the ci
 
 ## Install on Windows
 
-Download **MouseClickerSetup.exe** from the latest
-[release](https://github.com/michaelnmadani/mouseclicker/releases/latest) and run it.
+Mouse Clicker will be sold through the store on Mike's website. Buyers get
+**MouseClickerSetup.exe**, a small installer that downloads the newest
+`MouseClicker.exe`, checks its SHA-256 against the published checksum, and
+installs it for the current user (no admin rights needed) with a Start menu
+shortcut, an optional desktop shortcut and an uninstaller. Running setup again
+upgrades to the newest version.
 
-The setup program is small: it downloads the newest `MouseClicker.exe` from the
-latest GitHub Release, checks its SHA-256 against the published checksum, and
-installs it for your user account (no admin rights needed) with a Start menu
-shortcut, an optional desktop shortcut and an uninstaller. Run setup again at
-any time to upgrade to the newest version.
+This repository stays **private**. Right now `installer/MouseClickerSetup.iss`
+points at this repo's public "latest release" URL, which a private repo doesn't
+serve. When the store is built, the installer will ask for the buyer's license
+key and download through the store instead. The store checks the key, then
+fetches the latest release from this repo with a read-only token. Until then,
+test builds come from the Actions artifacts (below).
 
 Windows SmartScreen may warn because the installer isn't signed yet; choose
 **More info → Run anyway**.
-
-> The installer downloads anonymously, so the release has to be readable without
-> signing in. That means a **public** repository (or a public releases repository).
 
 ### Publishing a new version
 
@@ -43,7 +45,8 @@ git push origin v1.3.0
 
 GitHub Actions builds the app and the installer and publishes a release with
 `MouseClickerSetup.exe`, `MouseClicker.exe` and `MouseClicker.exe.sha256`.
-Everyone who runs the installer from then on gets the new version.
+Once the store is live, everyone who runs the installer from then on gets the new version.
+Releases in a private repo stay private; publishing one doesn't make the app downloadable.
 
 Every ordinary push also builds all three files as a run artifact
 (**Actions → Build Windows EXE → MouseClicker-windows**) without publishing anything.
