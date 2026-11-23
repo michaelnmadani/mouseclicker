@@ -29,6 +29,27 @@ install it without problems.
 > The installer downloads without signing in, so this repository's releases must
 > be public for it to work.
 
+## Testing the installer before a release
+
+Every push builds a test bundle. Open **Actions → Build Windows EXE**, pick the
+latest run, and download **MouseClicker-windows**. Unzip it into one folder and
+run **MouseClickerSetup-LocalTest.exe**.
+
+The test installer does everything the real one does except download. It takes
+`MouseClicker.exe`, `MouseClicker.exe.sha256` and `version.txt` from its own
+folder, checks the checksum, and installs with shortcuts and an uninstaller.
+
+Things to try:
+1. **Install.** It should open from the Start menu, and appear in Settings → Apps.
+   That version shows as `0.0.0-dev+<commit>` for test builds.
+2. **Run it again** with Mouse Clicker open. It should close the app and reinstall.
+3. **A broken download.** Change one character in `MouseClicker.exe.sha256` and
+   run the test installer. It should refuse to install.
+4. **Uninstall** from Settings → Apps. The shortcuts and the folder go.
+
+Don't use `MouseClickerSetup.exe` from that bundle yet. It downloads from the
+latest public release, which doesn't exist yet.
+
 ## Releasing
 
 There are two kinds of release, published by pushing a tag. GitHub Actions does

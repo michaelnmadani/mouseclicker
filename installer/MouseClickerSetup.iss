@@ -11,6 +11,12 @@
 ; earned. Only rebuild it (tag installer-vN) when this script changes.
 ;
 ; Build:  iscc /DInstallerVersion=1 installer\MouseClickerSetup.iss
+;
+; Test build (never published):  iscc /DLocalTest installer\MouseClickerSetup.iss
+;   Produces MouseClickerSetup-LocalTest.exe, which does everything the real
+;   installer does except the download: it takes MouseClicker.exe, its .sha256
+;   and version.txt from the folder it is run from, then runs the same checksum
+;   check. Used to test installing before any public release exists.
 
 #define MyAppName "Mouse Clicker"
 #define AppGuid "6E7B2F0A-3C1D-4B8E-9A55-2D7C41F0B9E3"
@@ -47,7 +53,11 @@ WizardStyle=modern
 Compression=lzma2
 SolidCompression=yes
 OutputDir=..\dist
+#ifdef LocalTest
+OutputBaseFilename=MouseClickerSetup-LocalTest
+#else
 OutputBaseFilename=MouseClickerSetup
+#endif
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
@@ -72,6 +82,25 @@ function OnDownloadProgress(const Url, FileName: String; const Progress, Progres
 begin
   Result := True;
 end;
+
+#ifdef LocalTest
+function InitializeSetup(): Boolean;
+begin
+  Result := SuppressibleMsgBox('TEST BUILD' + #13#10#13#10 +
+    'This installer does not download anything. It installs MouseClicker.exe ' +
+    'from the folder it is in:' + #13#10 + ExpandConstant('{src}') + #13#10#13#10 +
+    'Continue?', mbInformation, MB_OKCANCEL, IDOK) = IDOK;
+end;
+
+{ Copy a file from the setup's folder into the temp folder, where the
+  download would have put it. }
+procedure TakeLocal(const FileName: String);
+begin
+  if not FileCopy(ExpandConstant('{src}\') + FileName,
+                  ExpandConstant('{tmp}\') + FileName, False) then
+    RaiseException(FileName + ' was not found next to the test installer.');
+end;
+#endif
 
 procedure InitializeWizard;
 begin
@@ -114,6 +143,23 @@ begin
   if CurPageID <> wpReady then
     exit;
 
+#ifdef LocalTest
+  try
+    TakeLocal('{#MyAppExe}.sha256');
+    TakeLocal('version.txt');
+    TakeLocal('{#MyAppExe}');
+    InstalledVersion := Copy(ReadFirstLine('version.txt'), 1, 32);
+    Expected := ReadExpectedHash();
+    if Length(Expected) <> 64 then
+      RaiseException('The release checksum is missing or invalid.');
+    if Lowercase(GetSHA256OfFile(ExpandConstant('{tmp}\{#MyAppExe}'))) <> Expected then
+      RaiseException('MouseClicker.exe does not match its SHA-256 checksum.');
+  except
+    SuppressibleMsgBox('Could not install {#MyAppName}:' + #13#10#13#10 +
+      GetExceptionMessage, mbCriticalError, MB_OK, IDOK);
+    Result := False;
+  end;
+#else
   DownloadPage.Show;
   try
     try
@@ -144,6 +190,7 @@ begin
   finally
     DownloadPage.Hide;
   end;
+#endif
 end;
 
 { Show the version that was actually downloaded in Settings > Apps. }

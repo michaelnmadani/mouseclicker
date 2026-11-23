@@ -58,12 +58,16 @@ jobs:
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
           & $iscc "/DInstallerVersion=$env:INSTALLER_VERSION" installer\MouseClickerSetup.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Test build: installs from files next to it instead of downloading. Never published.
+          & $iscc /DLocalTest installer\MouseClickerSetup.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - uses: actions/upload-artifact@v4
         with:
           name: MouseClicker-windows
           path: |
             dist/MouseClickerSetup.exe
+            dist/MouseClickerSetup-LocalTest.exe
             dist/MouseClicker.exe
             dist/MouseClicker.exe.sha256
             dist/version.txt
