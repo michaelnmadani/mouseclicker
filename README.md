@@ -11,30 +11,57 @@ A small desktop app that rapidly clicks your mouse until you press the **space b
 3. During the countdown, move your mouse to where you want to click.
 4. Press **SPACE** (or **ESC**) at any time to stop.
 
-Clicks happen wherever the mouse pointer is. The window stays on top, and the circular display shows the countdown, live click count and measured rate.
+Clicks happen wherever the mouse pointer is. The circular display shows the countdown, live click count and measured rate. A run also ends by itself after 10 minutes unless you change that in Settings.
 
-## Themes and settings
+The two icons at the bottom right are the **mini window** (shrinks the app to a small bar) and the **settings cog**.
 
-Click the **cog** at the bottom right to open Settings and pick one of **20 themes**.
-The change shows straight away and is remembered next time. In Settings, the arrow
-keys step through the themes and Esc closes the panel.
+## Settings
 
-![The settings cog and the theme picker](docs/settings.png)
+Click the cog. Every change applies straight away and is saved automatically.
+
+![The main window and the seven settings tabs](docs/settings.png)
+
+| Tab | What you can set |
+|---|---|
+| **Theme** | One of 20 themes. Optionally follow Windows' light / dark mode, with your own pick for each. |
+| **Clicking** | Single or double click. Speed as clicks per second, or as an interval (every N milliseconds, seconds or minutes). Click at the pointer or at a fixed spot. Toggle with the start key, or click only while it is held. Remember the rate, button and delay for next time. |
+| **Keys** | The start key and the stop key. Whether Esc also stops. Whether the start key also stops. Whether to block the stop key from reaching the program in front while clicking (Windows). |
+| **Safety** | Stop after a number of clicks. Stop after a number of minutes (on, 10 minutes, by default). Corner stop: pushing the pointer into the top-left corner ends the run. Don't click on Mouse Clicker's own window. |
+| **Window** | Always on top. Reduce motion. Mini window while clicking. Sound on start and stop. Display scale (auto, 100, 125, 150, 200%). |
+| **Profiles** | Save the current rate, button, delay and clicking options under a name, and load them back. Up to six. |
+| **About** | Version, the download page, the settings folder, and reset to defaults. |
 
 ![All 20 themes](docs/themes.png)
 
 - 15 dark themes, 3 light ones (Daylight, Ice Station, Retro LCD), and two made for
   accessibility: **Clear Signal** uses colours that stay distinct with
   colour-blindness, and **High Contrast** is black and white with strong borders.
-- The choice is saved in `%APPDATA%\MouseClicker\settings.json` on Windows
-  (`~/.config/MouseClicker` on Linux, `~/Library/Application Support/MouseClicker`
-  on macOS). Uninstalling removes it.
-- Themes live in `themes.py`: ten colours each. After adding or changing one, run
-  `python tools/check_themes.py`, which checks every text colour is readable
-  against its background.
+- The app draws itself at your display's scale, so it stays sharp at 125%, 150% and 200%.
 
-Other settings that are planned but not built are in
-[docs/settings-plan.md](docs/settings-plan.md), along with a review of the app.
+![The window at 100%, 150% and 200%](docs/scaling.png)
+
+Settings are kept in `%APPDATA%\MouseClicker\settings.json` on Windows
+(`~/.config/MouseClicker` on Linux, `~/Library/Application Support/MouseClicker`
+on macOS). Uninstalling removes them.
+
+What was built, what hasn't been tried on Windows yet, and what was left out is in
+[docs/settings-plan.md](docs/settings-plan.md).
+
+## For developers
+
+| File | What it holds |
+|---|---|
+| `mouseclicker.py` | The main window; start here |
+| `engine.py` | The clicking itself, on a background thread |
+| `config.py` | Every setting: defaults, validation, the settings file |
+| `settings_view.py` | The Settings panel and its tabs |
+| `widgets.py` | The custom buttons, switches and number boxes, and theming / scaling |
+| `themes.py` | The 20 themes: ten colours each |
+| `winutil.py` | Windows-specific helpers; all safe to call on other systems |
+| `version.py` | The version (stamped in by the build) and the update link |
+
+After adding or changing a theme, run `python tools/check_themes.py`. It checks every
+text colour against its background and fails if any is hard to read.
 
 ## Install on Windows
 
@@ -123,4 +150,6 @@ On macOS, grant your terminal (or the app) **Accessibility** and **Input Monitor
 
 ## Note
 
-Pressing space while clicking also types a space into whatever app is focused — that's expected, since the key isn't blocked.
+By default, pressing Space while clicking also types a space into whatever app is
+focused, because the key isn't blocked. On Windows, turn on **Settings → Keys →
+Block the stop key while clicking** to stop that.

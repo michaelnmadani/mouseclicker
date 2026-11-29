@@ -85,6 +85,17 @@ def pairs(t):
             (f"{name} on panel", c, t.panel, 4.5),
             (f"{name} dial label", c, mix(t.bg, c, 0.10), 4.5),
         ]
+    for name in ("accent", "arm", "fire"):  # small text buttons in Settings
+        c = states[name]
+        out += [
+            (f"{name} text button", c, mix(t.bg, c, 0.10), 4.5),
+            (f"{name} text button hover", t.text, mix(t.bg, c, 0.28), 4.5),
+        ]
+    out += [
+        ("key cap", t.text, t.panel, 7),
+        ("key cap while choosing", t.arm, t.panel, 4.5),
+        ("cog while open", t.text, mix(t.bg, t.accent, 0.28), 4.5),
+    ]
     for name in ("accent", "fire"):  # the two big buttons
         c = states[name]
         out += [

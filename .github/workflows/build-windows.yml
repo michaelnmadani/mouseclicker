@@ -35,6 +35,12 @@ jobs:
           "APP_VERSION=$app" >> $env:GITHUB_ENV
           "INSTALLER_VERSION=$inst" >> $env:GITHUB_ENV
 
+      - name: Stamp the version into the app
+        shell: pwsh
+        run: |
+          (Get-Content version.py) -replace '^VERSION = .*', "VERSION = `"$env:APP_VERSION`"" | Set-Content version.py
+          Select-String -Path version.py -Pattern '^VERSION'
+
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip

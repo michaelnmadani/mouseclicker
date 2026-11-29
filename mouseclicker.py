@@ -1,521 +1,129 @@
-"""Mouse Clicker - rapidly clicks the mouse until you press the space bar.
+"""Mouse Clicker - rapidly clicks the mouse until you press the stop key.
 
-Controls
---------
+Controls (the keys can be changed in Settings)
+----------------------------------------------
 * ENGAGE button (or F6 from anywhere): starts clicking after a short countdown,
   so you have time to move the pointer to where you want to click.
-* SPACE (from anywhere): stops clicking immediately.
-* ESC (from anywhere): also stops clicking (backup stop key).
-* Cog (bottom right): settings. Pick one of the colour themes in themes.py.
+* SPACE (from anywhere): stops clicking immediately. ESC stops too.
+* Cog (bottom right): settings.
 
-Clicks happen wherever the mouse pointer currently is.
+This file is the main window. The rest of the app:
+    engine.py         the clicking itself (background thread)
+    config.py         settings: defaults, validation, the settings file
+    settings_view.py  the Settings panel
+    widgets.py        the custom buttons, switches and number boxes
+    themes.py         the colour themes
+    winutil.py        Windows-specific helpers
 """
 
-import json
 import math
-import os
-import sys
-import threading
+import queue
 import time
 import tkinter as tk
-import tkinter.font as tkfont
+from collections import namedtuple
 
-from pynput import keyboard, mouse
+from pynput import keyboard
 
+import config
+import winutil
+from engine import BUTTONS, Clicker, Run
+from settings_view import SettingsPanel
 from themes import THEMES, get_theme, mix
+from version import UPDATE_URL
+from widgets import IconButton, NeonButton, Segmented, Stepper, Styler, pick_font
 
-APP_NAME = "MouseClicker"
-START_HOTKEY = keyboard.Key.f6
-STOP_KEYS = {keyboard.Key.space, keyboard.Key.esc}
+UNIT_LABELS = {"ms": "MS", "s": "SEC", "min": "MIN"}
 
-BUTTONS = {
-    "LEFT": mouse.Button.left,
-    "MID": mouse.Button.middle,
-    "RIGHT": mouse.Button.right,
-}
+# What the key listener needs to know, swapped in whole when settings change.
+Keys = namedtuple("Keys", "start stop esc start_stops hold block stop_vks")
 
 
-def pick_font(*names):
-    available = set(tkfont.families())
-    for name in names:
-        if name in available:
-            return name
-    return "TkDefaultFont"
+# ---------------------------------------------------------------- hotkeys ---
+def key_name(key):
+    """A name for a key that can be saved, or None if it can't be a hotkey."""
+    if isinstance(key, keyboard.Key):
+        return key.name
+    char = getattr(key, "char", None)
+    if char and len(char) == 1 and char.isascii() and char.isalnum():
+        return char.lower()
+    return None
 
 
-# ---------------------------------------------------------------- settings --
-def settings_path():
-    """The per-user preferences file, in the usual place for each system."""
-    if sys.platform == "win32":
-        base = os.environ.get("APPDATA") or os.path.expanduser("~")
-    elif sys.platform == "darwin":
-        base = os.path.expanduser("~/Library/Application Support")
-    else:
-        base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
-    return os.path.join(base, APP_NAME, "settings.json")
+def key_exists(name):
+    return name in keyboard.Key.__members__ or (
+        len(name) == 1 and name.isascii() and name.isalnum())
 
 
-def load_settings():
-    """Read saved settings. A missing or damaged file just means defaults."""
+def key_label(name):
+    return name.upper().replace("_", " ")
+
+
+def key_vk(name):
+    """The Windows virtual-key code for a hotkey (used to block it), or None."""
     try:
-        with open(settings_path(), encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def save_settings(data):
-    """Write settings. Failing to save (read-only disk) must not stop the app."""
-    path = settings_path()
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-        os.replace(tmp, path)
-    except OSError:
-        pass
-
-
-# ---------------------------------------------------------------- theming ---
-class Styler:
-    """Remembers which theme colour each widget uses, so switching theme can
-    repaint the whole window in place.
-
-    A colour is given as a role name from themes.Theme ("bg", "accent", ...)
-    or as a function of the theme for mixed tints.
-    """
-
-    def __init__(self, theme):
-        self.theme = theme
-        self._rules = []    # (widget, {tk option: role or function})
-        self._repaint = []  # redraw callbacks for widgets that draw themselves
-
-    def color(self, spec):
-        return spec(self.theme) if callable(spec) else getattr(self.theme, spec)
-
-    def apply(self, widget, **options):
-        self._rules.append((widget, options))
-        widget.configure(**{k: self.color(v) for k, v in options.items()})
-        return widget
-
-    def on_change(self, callback):
-        self._repaint.append(callback)
-
-    def set_theme(self, theme):
-        self.theme = theme
-        for widget, options in self._rules:
-            widget.configure(**{k: self.color(v) for k, v in options.items()})
-        for callback in self._repaint:
-            callback()
-
-
-# ---------------------------------------------------------------- engine ----
-class Clicker:
-    """Runs the click loop on a background thread. The UI polls its state."""
-
-    def __init__(self):
-        self._mouse = mouse.Controller()
-        self._stop = threading.Event()
-        self._thread = None
-        self.clicks = 0
-        self.state = "idle"  # idle | countdown | clicking | stopped | cancelled
-        self.go_time = 0.0
-        self.delay = 0.0
-
-    @property
-    def running(self):
-        return self._thread is not None and self._thread.is_alive()
-
-    def start(self, button, clicks_per_second, delay_seconds):
-        if self.running:
-            return
-        self._stop.clear()
-        self.clicks = 0
-        self.delay = float(delay_seconds)
-        self.go_time = time.perf_counter() + self.delay
-        self.state = "countdown" if delay_seconds > 0 else "clicking"
-        self._thread = threading.Thread(
-            target=self._run, args=(button, clicks_per_second), daemon=True
-        )
-        self._thread.start()
-
-    def stop(self):
-        self._stop.set()
-
-    def _pause(self, seconds):
-        """Wait between clicks, returning early if stopped.
-
-        Uses time.sleep in short slices rather than Event.wait: on Windows,
-        Event.wait rounds up to the system timer (about 15 ms), which would
-        cap the rate near 64 clicks a second however high it was set.
-        time.sleep has used a high-resolution timer there since Python 3.11.
-        """
-        end = time.perf_counter() + seconds
-        while not self._stop.is_set():
-            remaining = end - time.perf_counter()
-            if remaining <= 0:
-                return
-            time.sleep(min(remaining, 0.02))
-
-    def _run(self, button, clicks_per_second):
-        # Countdown so the user can move the pointer to the target.
-        if self._stop.wait(max(0.0, self.go_time - time.perf_counter())):
-            self.state = "cancelled"
-            return
-
-        self.state = "clicking"
-        interval = 1.0 / clicks_per_second
-        next_time = time.perf_counter()
-        while not self._stop.is_set():
-            self._mouse.click(button)
-            self.clicks += 1
-            next_time += interval
-            sleep_for = next_time - time.perf_counter()
-            if sleep_for > 0:
-                self._pause(sleep_for)
-            else:
-                # We fell behind; reset the schedule instead of bursting.
-                next_time = time.perf_counter()
-        self.state = "stopped"
-
-
-# ---------------------------------------------------------------- widgets ---
-class NeonButton(tk.Canvas):
-    """Flat button with chamfered corners and a glowing outline."""
-
-    def __init__(self, master, st, text, sub, role, command, width=180, height=58, font=None):
-        super().__init__(master, width=width, height=height,
-                         highlightthickness=0, cursor="hand2")
-        self.st, self.role = st, role
-        self.text, self.sub, self.command = text, sub, command
-        self.w, self.h, self.font = width, height, font
-        self.hover = False
-        self.bind("<Enter>", lambda e: self._set_hover(True))
-        self.bind("<Leave>", lambda e: self._set_hover(False))
-        self.bind("<ButtonRelease-1>", lambda e: self.command())
-        st.apply(self, bg="panel")
-        st.on_change(self.draw)
-        self.draw()
-
-    def _set_hover(self, value):
-        self.hover = value
-        self.draw()
-
-    def draw(self):
-        t = self.st.theme
-        color = getattr(t, self.role)
-        self.delete("all")
-        w, h, k = self.w - 2, self.h - 2, 12
-        pts = [1 + k, 1, w, 1, w, h - k, w - k, h, 1, h, 1, 1 + k]
-        fill = mix(t.panel, color, 0.28 if self.hover else 0.10)
-        self.create_polygon(pts, fill=fill, outline=color, width=2)
-        # Corner accent.
-        self.create_line(w - 18, h - 4, w - 4, h - 18, fill=color, width=2)
-        label = t.text if self.hover else color
-        self.create_text(self.w / 2, self.h / 2 - 7, text=self.text,
-                         fill=label, font=(self.font, 14, "bold"))
-        self.create_text(self.w / 2, self.h / 2 + 13, text=self.sub,
-                         fill=label, font=(self.font, 8))
-
-
-class CogButton(tk.Canvas):
-    """The settings cog. Lit up while the settings panel is open."""
-
-    SIZE = 30
-
-    def __init__(self, master, st, command):
-        super().__init__(master, width=self.SIZE, height=self.SIZE,
-                         highlightthickness=0, cursor="hand2")
-        self.st, self.command = st, command
-        self.hover = False
-        self.active = False
-        self.bind("<Enter>", lambda e: self._set_hover(True))
-        self.bind("<Leave>", lambda e: self._set_hover(False))
-        self.bind("<ButtonRelease-1>", lambda e: self.command())
-        st.apply(self, bg="bg")
-        st.on_change(self.draw)
-        self.draw()
-
-    def _set_hover(self, value):
-        self.hover = value
-        self.draw()
-
-    def set_active(self, value):
-        self.active = value
-        self.draw()
-
-    def draw(self):
-        t = self.st.theme
-        s, c = self.SIZE, self.SIZE / 2
-        self.delete("all")
-        if self.active or self.hover:
-            self.create_oval(1, 1, s - 2, s - 2,
-                             fill=mix(t.bg, t.accent, 0.28 if self.active else 0.14),
-                             outline=t.accent if self.active else "")
-        color = t.text if (self.active or self.hover) else t.muted
-        for i in range(8):  # teeth
-            a = math.radians(i * 45)
-            self.create_line(c + 6.5 * math.cos(a), c + 6.5 * math.sin(a),
-                             c + 10.5 * math.cos(a), c + 10.5 * math.sin(a),
-                             fill=color, width=3)
-        self.create_oval(c - 6, c - 6, c + 6, c + 6, outline=color, width=3)
-
-
-class Stepper(tk.Frame):
-    """Label + [ - ] value [ + ] control with press-and-hold repeat."""
-
-    def __init__(self, master, st, label, value, lo, hi, unit, fonts):
-        super().__init__(master)
-        self.st = st
-        self.value, self.lo, self.hi, self.unit = value, lo, hi, unit
-        self._repeat_job = None
-        ui, mono = fonts
-        st.apply(self, bg="panel")
-
-        name = tk.Label(self, text=label, font=(ui, 9, "bold"), anchor="w", width=16)
-        st.apply(name, bg="panel", fg="muted").grid(row=0, column=0, sticky="w")
-        self.minus = self._arrow("−", -1, ui)
-        self.minus.grid(row=0, column=1)
-
-        # Typeable field: [ 20  CPS ] inside one glowing box.
-        self.box = tk.Frame(self, highlightthickness=1)
-        st.apply(self.box, bg="bg", highlightbackground="dim", highlightcolor="accent")
-        self.box.grid(row=0, column=2, padx=4)
-        self.text = tk.StringVar()
-        digits = len(str(hi))
-        vcmd = (self.register(lambda s: s == "" or (s.isdigit() and len(s) <= digits)), "%P")
-        self.entry = tk.Entry(self.box, textvariable=self.text, width=4, justify="right",
-                              relief="flat", bd=0, highlightthickness=0,
-                              font=(mono, 13, "bold"), validate="key", validatecommand=vcmd)
-        st.apply(self.entry, bg="bg", fg="accent", insertbackground="accent",
-                 selectbackground=lambda t: mix(t.bg, t.accent, 0.3),
-                 selectforeground="text")
-        self.entry.pack(side="left", padx=(6, 2), ipady=2)
-        units = tk.Label(self.box, text=unit, width=3, anchor="w", font=(mono, 9, "bold"))
-        st.apply(units, bg="bg", fg="muted").pack(side="left", padx=(0, 6))
-
-        self.plus = self._arrow("+", +1, ui)
-        self.plus.grid(row=0, column=3)
-
-        self.entry.bind("<Return>", lambda e: (self.commit(), self.winfo_toplevel().focus_set()))
-        self.entry.bind("<KP_Enter>", lambda e: (self.commit(), self.winfo_toplevel().focus_set()))
-        self.entry.bind("<FocusOut>", lambda e: self.commit())
-        self.entry.bind("<FocusIn>", lambda e: self.entry.select_range(0, "end"))
-        self.entry.bind("<Up>", lambda e: self.step(1))
-        self.entry.bind("<Down>", lambda e: self.step(-1))
-        for w in (self.entry, self.box):
-            w.bind("<MouseWheel>", lambda e: self.step(1 if e.delta > 0 else -1))
-            w.bind("<Button-4>", lambda e: self.step(1))
-            w.bind("<Button-5>", lambda e: self.step(-1))
-        self.render()
-
-    def _arrow(self, text, direction, ui):
-        b = tk.Label(self, text=text, font=(ui, 13, "bold"), width=2,
-                     cursor="hand2", highlightthickness=1)
-        self.st.apply(b, bg="panel", fg="accent", highlightbackground="dim")
-        b.bind("<ButtonPress-1>", lambda e: self._press(direction))
-        b.bind("<ButtonRelease-1>", lambda e: self._release())
-        b.bind("<Enter>", lambda e: b.config(
-            bg=mix(self.st.theme.panel, self.st.theme.accent, 0.18)))
-        b.bind("<Leave>", lambda e: (b.config(bg=self.st.theme.panel), self._release()))
-        return b
-
-    def _press(self, direction, delay=400):
-        self.step(direction)
-        self._repeat_job = self.after(delay, self._press, direction, 60)
-
-    def _release(self):
-        if self._repeat_job:
-            self.after_cancel(self._repeat_job)
-            self._repeat_job = None
-
-    def commit(self):
-        """Apply whatever was typed, clamped to the allowed range."""
-        typed = self.text.get().strip()
-        if typed.isdigit():
-            self.value = max(self.lo, min(self.hi, int(typed)))
-        self.render()
-        return self.value
-
-    def step(self, direction):
-        self.commit()
-        self.value = max(self.lo, min(self.hi, self.value + direction))
-        self.render()
-
-    def render(self):
-        self.text.set(str(self.value))
-
-
-class Segmented(tk.Frame):
-    """Row of mutually exclusive toggle buttons."""
-
-    def __init__(self, master, st, label, options, value, fonts):
-        super().__init__(master)
-        self.st = st
-        ui, mono = fonts
-        self.value = value
-        self.cells = {}
-        st.apply(self, bg="panel")
-        name = tk.Label(self, text=label, font=(ui, 9, "bold"), anchor="w", width=16)
-        st.apply(name, bg="panel", fg="muted").grid(row=0, column=0, sticky="w")
-        row = st.apply(tk.Frame(self), bg="panel")
-        row.grid(row=0, column=1)
-        for i, opt in enumerate(options):
-            cell = tk.Label(row, text=opt, font=(mono, 9, "bold"), width=6,
-                            cursor="hand2", highlightthickness=1, pady=3)
-            cell.grid(row=0, column=i, padx=(0 if i == 0 else 3, 0))
-            cell.bind("<Button-1>", lambda e, o=opt: self.select(o))
-            self.cells[opt] = cell
-        st.on_change(lambda: self.select(self.value))
-        self.select(value)
-
-    def select(self, opt):
-        t = self.st.theme
-        self.value = opt
-        for name, cell in self.cells.items():
-            on = name == opt
-            cell.config(bg=mix(t.panel, t.accent, 0.25) if on else t.bg,
-                        fg=t.text if on else t.muted,
-                        highlightbackground=t.accent if on else t.dim)
-
-
-class ThemeTile(tk.Canvas):
-    """One theme in the picker, drawn in that theme's own colours."""
-
-    HEIGHT = 34
-
-    def __init__(self, master, theme, font, on_pick, on_hover):
-        super().__init__(master, width=120, height=self.HEIGHT, bg=theme.bg,
-                         highlightthickness=0, cursor="hand2")
-        self.theme, self.font = theme, font
-        self.selected = False
-        self.hover = False
-        self.bind("<Configure>", lambda e: self.draw())
-        self.bind("<Button-1>", lambda e: on_pick(theme.key))
-        self.bind("<Enter>", lambda e: (self._set_hover(True), on_hover(theme)))
-        self.bind("<Leave>", lambda e: (self._set_hover(False), on_hover(None)))
-
-    def _set_hover(self, value):
-        self.hover = value
-        self.draw()
-
-    def set_selected(self, value):
-        if value != self.selected:
-            self.selected = value
-            self.draw()
-
-    def draw(self):
-        t = self.theme
-        w, h = max(self.winfo_width(), 60), self.HEIGHT
-        self.delete("all")
-        if self.selected:
-            self.create_rectangle(1, 1, w - 2, h - 2, outline=t.accent, width=2)
-        else:
-            self.create_rectangle(0, 0, w - 1, h - 1,
-                                  outline=t.muted if self.hover else t.dim)
-        x = w - 10
-        for color in (t.done, t.fire, t.arm, t.accent):  # drawn right to left
-            self.create_rectangle(x - 6, h / 2 - 7, x, h / 2 + 7, fill=color, outline="")
-            x -= 8
-        # Use a smaller font if the name would run into the swatches.
-        name, room = t.name.upper(), x - 4 - 10
-        size = 9 if tkfont.Font(family=self.font, size=9, weight="bold").measure(name) <= room else 8
-        self.create_text(10, h / 2, text=name, anchor="w",
-                         fill=t.text, font=(self.font, size, "bold"))
-
-
-class SettingsPanel(tk.Frame):
-    """Full-window settings view, opened from the cog. Currently: themes."""
-
-    def __init__(self, root, st, fonts, current, on_pick, on_close):
-        super().__init__(root, padx=14, pady=12)
-        self.st = st
-        self.current = current
-        ui, mono = fonts
-        st.apply(self, bg="bg")
-
-        head = st.apply(tk.Frame(self), bg="bg")
-        head.pack(fill="x")
-        title = tk.Label(head, text="◢ SETTINGS", font=(ui, 16, "bold"))
-        st.apply(title, bg="bg", fg="accent").pack(side="left")
-        close = tk.Label(head, text="✕", font=(ui, 14, "bold"), cursor="hand2", padx=4)
-        st.apply(close, bg="bg", fg="muted").pack(side="right")
-        close.bind("<Button-1>", lambda e: on_close())
-        close.bind("<Enter>", lambda e: close.config(fg=st.theme.text))
-        close.bind("<Leave>", lambda e: close.config(fg=st.theme.muted))
-        st.apply(tk.Frame(self, height=1), bg="dim").pack(fill="x", pady=(6, 10))
-
-        row = st.apply(tk.Frame(self), bg="bg")
-        row.pack(fill="x", pady=(0, 6))
-        label = tk.Label(row, text="THEME", font=(mono, 8, "bold"))
-        st.apply(label, bg="bg", fg=lambda t: mix(t.accent, t.bg, 0.15)).pack(side="left")
-        count = tk.Label(row, text=f"{len(THEMES)} TO CHOOSE FROM", font=(mono, 8))
-        st.apply(count, bg="bg", fg="muted").pack(side="right")
-
-        grid = st.apply(tk.Frame(self), bg="bg")
-        grid.pack(fill="x")
-        grid.columnconfigure((0, 1), weight=1, uniform="tiles")
-        self.tiles = {}
-        for i, theme in enumerate(THEMES.values()):
-            tile = ThemeTile(grid, theme, ui, on_pick, self._describe)
-            tile.grid(row=i // 2, column=i % 2, sticky="ew",
-                      padx=(0, 3) if i % 2 == 0 else (3, 0), pady=3)
-            self.tiles[theme.key] = tile
-
-        # Description of the theme under the pointer (or the one in use).
-        # Two lines high so the layout doesn't jump when the text wraps.
-        self.note = tk.Label(self, font=(ui, 9), anchor="nw", justify="left", height=2)
-        st.apply(self.note, bg="bg", fg="muted").pack(fill="x", pady=(8, 0))
-        self.note.bind("<Configure>", lambda e: self.note.config(wraplength=e.width))
-
-        foot = st.apply(tk.Frame(self), bg="bg")
-        foot.pack(fill="x", side="bottom")
-        hint = tk.Label(foot, text="YOUR CHOICE IS SAVED AUTOMATICALLY\nARROW KEYS BROWSE  ·  ESC CLOSES",
-                        font=(mono, 7), justify="left")
-        st.apply(hint, bg="bg", fg="muted").pack(side="left")
-        self.cog = CogButton(foot, st, on_close)
-        self.cog.set_active(True)
-        self.cog.pack(side="right")
-
-        self.select(current)
-
-    def _describe(self, theme):
-        theme = theme or THEMES[self.current]
-        self.note.config(text=f"{theme.name}: {theme.note}")
-
-    def select(self, key):
-        self.current = key
-        for name, tile in self.tiles.items():
-            tile.set_selected(name == key)
-        self._describe(None)
+        if name in keyboard.Key.__members__:
+            return keyboard.Key[name].value.vk
+        return ord(name.upper())
+    except Exception:
+        return None
+
+
+# The display scale the system reported when the app first opened, in Tk's
+# units. Kept so "Auto" can go back to it after a manual scale was used.
+_system_scaling = None
 
 
 # ---------------------------------------------------------------- app -------
 class App:
-    SIZE = 250  # reactor diameter area
+    SIZE = 250            # the dial's drawing area at 100%
+    MINI = (280, 50)      # the mini window at 100%
 
-    def __init__(self, root):
+    def __init__(self, root, settings):
         self.root = root
+        self.settings = s = settings
+        self.restart = False      # set when the window should be rebuilt
         self.clicker = Clicker()
         self.frame_no = 0
         self.rate_samples = []
+        self.panel_open = False
+        self.mini_on = False
+        self._auto_mini = False
+        self._last_state = "idle"
+        self._flash_text, self._flash_until = "", 0.0
+        self._jobs = {}           # name -> pending timer, cancelled on close
+        self.picking_left = 0     # seconds left while picking a fixed spot
+        self.capturing = None     # the hotkey setting being chosen, if any
+        self.events = queue.SimpleQueue()  # from the key listener to the window
+        self._pressed = {}        # key name -> time of its last press event
+        self._hold_down = False
+        self._swallow_vk = None
 
-        self.settings = load_settings()
-        self.theme_key = get_theme(self.settings.get("theme")).key
-        self.st = st = Styler(THEMES[self.theme_key])
+        for key in ("start_key", "stop_key"):
+            if not key_exists(s[key]):
+                s[key] = config.DEFAULTS[key]
 
+        # Display scale: "auto" uses what the system reported to Tk.
+        global _system_scaling
+        if _system_scaling is None:
+            _system_scaling = float(root.tk.call("tk", "scaling"))
+        root.tk.call("tk", "scaling", _system_scaling if s["scale"] == "auto"
+                     else s["scale"] / 100 * 96 / 72)
+        k = float(root.tk.call("tk", "scaling")) * 72 / 96
+        k = 1.0 if abs(k - 1) < 0.06 else max(0.75, min(4.0, round(k, 3)))
+
+        self.theme_key = self._effective_theme()
+        self.st = st = Styler(THEMES[self.theme_key], k)
         self.ui = pick_font("Bahnschrift", "Segoe UI", "Helvetica Neue", "DejaVu Sans")
         self.mono = pick_font("Cascadia Mono", "Consolas", "Menlo", "DejaVu Sans Mono")
-        fonts = (self.ui, self.mono)
+        self.fonts = fonts = (self.ui, self.mono)
+        px, line = st.px, st.px(1) or 1
 
         root.title("Mouse Clicker")
         root.resizable(False, False)
-        root.attributes("-topmost", True)
+        root.attributes("-topmost", s["always_on_top"])
         st.apply(root, bg="bg")
 
-        outer = st.apply(tk.Frame(root, padx=14, pady=12), bg="bg")
+        self.outer = outer = st.apply(tk.Frame(root, padx=px(14), pady=px(12)), bg="bg")
         outer.pack()
 
         # Header ---------------------------------------------------------
@@ -524,76 +132,210 @@ class App:
         title = tk.Label(head, text="◢ AUTOCLICK", font=(self.ui, 16, "bold"))
         st.apply(title, bg="bg", fg="accent").pack(side="left")
         sub = tk.Label(head, text="// CORE", font=(self.ui, 16))
-        st.apply(sub, bg="bg", fg="muted").pack(side="left", padx=(6, 0))
+        st.apply(sub, bg="bg", fg="muted").pack(side="left", padx=st.pad(6, 0))
         self.online = tk.Label(head, text="● ONLINE", font=(self.mono, 9, "bold"))
         st.apply(self.online, bg="bg").pack(side="right")
-        st.apply(tk.Frame(outer, height=1), bg="dim").pack(fill="x", pady=(6, 10))
+        st.apply(tk.Frame(outer, height=line), bg="dim").pack(fill="x", pady=st.pad(6, 10))
 
-        # Reactor display ------------------------------------------------
-        self.reactor = tk.Canvas(outer, width=self.SIZE, height=self.SIZE,
+        # Dial -----------------------------------------------------------
+        self.reactor = tk.Canvas(outer, width=px(self.SIZE), height=px(self.SIZE),
                                  highlightthickness=0)
         st.apply(self.reactor, bg="bg").pack()
 
         # Status line ----------------------------------------------------
         self.status = tk.Label(outer, font=(self.mono, 10, "bold"))
-        st.apply(self.status, bg="bg").pack(pady=(6, 10))
+        st.apply(self.status, bg="bg").pack(pady=st.pad(6, 10))
 
         # Parameters panel -----------------------------------------------
-        panel = tk.Frame(outer, padx=14, pady=12, highlightthickness=1)
+        panel = tk.Frame(outer, padx=px(14), pady=px(12), highlightthickness=line)
         st.apply(panel, bg="panel", highlightbackground="dim").pack(fill="x")
         heading = tk.Label(panel, text="PARAMETERS", font=(self.mono, 8, "bold"))
         st.apply(heading, bg="panel",
-                 fg=lambda t: mix(t.accent, t.panel, 0.15)).pack(anchor="w", pady=(0, 6))
-        self.cps = Stepper(panel, st, "CLICK RATE", 20, 1, 200, "CPS", fonts)
-        self.cps.pack(anchor="w", pady=3)
-        self.button = Segmented(panel, st, "TRIGGER", list(BUTTONS), "LEFT", fonts)
-        self.button.pack(anchor="w", pady=3)
-        self.delay = Stepper(panel, st, "ARM DELAY", 3, 0, 30, "SEC", fonts)
-        self.delay.pack(anchor="w", pady=3)
+                 fg=lambda t: mix(t.accent, t.panel, 0.15)).pack(anchor="w", pady=st.pad(0, 6))
+        self.rate = Stepper(panel, st, "CLICK RATE", s["cps"], 1, 200, "CPS", fonts,
+                            on_change=self._rate_changed)
+        self.rate.pack(anchor="w", pady=px(3))
+        self._setup_rate()
+        self.button = Segmented(panel, st, "TRIGGER", list(BUTTONS), s["button"], fonts,
+                                on_change=lambda v: self._value_changed("button", v))
+        self.button.pack(anchor="w", pady=px(3))
+        self.delay = Stepper(panel, st, "ARM DELAY", s["delay"], 0, 30, "SEC", fonts,
+                             on_change=lambda v: self._value_changed("delay", v))
+        self.delay.pack(anchor="w", pady=px(3))
 
         btns = st.apply(tk.Frame(panel), bg="panel")
-        btns.pack(pady=(12, 0))
-        NeonButton(btns, st, "ENGAGE", "[ F6 ]", "accent", self.start,
-                   font=self.ui, width=160).grid(row=0, column=0, padx=(0, 8))
-        NeonButton(btns, st, "ABORT", "[ SPACE / ESC ]", "fire", self.stop,
-                   font=self.ui, width=160).grid(row=0, column=1)
+        btns.pack(pady=st.pad(12, 0))
+        self.engage = NeonButton(btns, st, "ENGAGE", "", "accent", self.start, font=self.ui)
+        self.engage.grid(row=0, column=0, padx=st.pad(0, 8))
+        self.abort = NeonButton(btns, st, "ABORT", "", "fire", self.stop, font=self.ui)
+        self.abort.grid(row=0, column=1)
 
-        # Footer: reminders on the left, settings cog bottom right ---------
+        # Footer: reminders on the left; mini and settings bottom right -----
         foot = st.apply(tk.Frame(outer), bg="bg")
-        foot.pack(fill="x", pady=(8, 0))
-        hint = tk.Label(foot, text="TARGET = CURSOR POSITION\nSPACE ABORTS FROM ANY WINDOW",
-                        font=(self.mono, 7), justify="left")
-        st.apply(hint, bg="bg", fg="muted").pack(side="left")
-        self.cog = CogButton(foot, st, self.toggle_settings)
+        foot.pack(fill="x", pady=st.pad(8, 0))
+        self.hint = tk.Label(foot, font=(self.mono, 7), justify="left")
+        st.apply(self.hint, bg="bg", fg="muted").pack(side="left")
+        self.cog = IconButton(foot, st, "cog", self.toggle_settings)
         self.cog.pack(side="right")
+        IconButton(foot, st, "mini", lambda: self.set_mini(True)).pack(
+            side="right", padx=st.pad(0, 2))
+
+        # Mini window: a small bar shown in place of everything else ---------
+        self.mini = mini = st.apply(tk.Frame(root, padx=px(10), pady=px(6)), bg="bg")
+        self.mini_dot = tk.Label(mini, text="●", font=(self.mono, 11))
+        st.apply(self.mini_dot, bg="bg").pack(side="left")
+        self.mini_count = tk.Label(mini, font=(self.mono, 17, "bold"))
+        st.apply(self.mini_count, bg="bg", fg="text").pack(side="left", padx=st.pad(6, 8))
+        self.mini_status = tk.Label(mini, font=(self.mono, 8, "bold"), anchor="w")
+        st.apply(self.mini_status, bg="bg").pack(side="left", fill="x", expand=True)
+        IconButton(mini, st, "expand", lambda: self.set_mini(False)).pack(side="right")
 
         # Settings view, laid over the main view when the cog is clicked ----
-        self.panel_open = False
-        self.settings_panel = SettingsPanel(root, st, fonts, self.theme_key,
-                                            self.set_theme, self.close_settings)
-        self._fit_window(outer)
+        self.panel = SettingsPanel(root, self, st, fonts)
+        self._fit_window()
+        self._refresh_labels()
+        self._sync_keys()
+
         root.bind("<Escape>", lambda e: self.close_settings())
         for key, step in (("<Left>", -1), ("<Right>", 1), ("<Up>", -2), ("<Down>", 2)):
-            root.bind(key, lambda e, s=step: self._browse_themes(s))
+            root.bind(key, lambda e, n=step: self._browse_themes(n))
 
         # Global keyboard listener: works even when this window isn't focused.
-        self.listener = keyboard.Listener(on_press=self._on_key)
+        self.listener = keyboard.Listener(on_press=self._on_press,
+                                          on_release=self._on_release,
+                                          win32_event_filter=self._win32_filter)
         self.listener.daemon = True
         self.listener.start()
 
         root.protocol("WM_DELETE_WINDOW", self.quit)
         root.update()
-        set_title_bar(root, st.theme.dark)
+        winutil.set_title_bar(root, st.theme.dark)
+        self._poll()
+        self._watch_system()
         self._tick()
 
-    def _fit_window(self, outer):
-        """Make sure the window is big enough for the settings view too."""
+    # ---- window --------------------------------------------------------
+    def _fit_window(self):
+        """Size the window for the main view and the settings view."""
         self.root.update_idletasks()
-        w = max(outer.winfo_reqwidth(), self.settings_panel.winfo_reqwidth())
-        h = max(outer.winfo_reqheight(), self.settings_panel.winfo_reqheight())
-        self.root.geometry(f"{w}x{h}")
+        self.full_w = max(self.outer.winfo_reqwidth(), self.panel.winfo_reqwidth())
+        self.full_h = max(self.outer.winfo_reqheight(), self.panel.winfo_reqheight())
+        self.root.geometry(f"{self.full_w}x{self.full_h}")
+
+    def set_mini(self, on):
+        """Swap between the full window and the small bar."""
+        self.mini_on = on
+        if not on:
+            self._auto_mini = False
+        if on:
+            self.close_settings()
+            self.mini.place(x=0, y=0, relwidth=1, relheight=1)
+            self.mini.lift()
+            self.root.geometry(f"{self.st.px(self.MINI[0])}x{self.st.px(self.MINI[1])}")
+        else:
+            self.mini.place_forget()
+            self.root.geometry(f"{self.full_w}x{self.full_h}")
+
+    def _update_avoid_rect(self):
+        """Tell the engine where this window is, so it can hold fire over it."""
+        root, px = self.root, self.st.px
+        try:
+            if root.state() != "normal":
+                self.clicker.avoid_rect = None
+                return
+            x, y = root.winfo_rootx(), root.winfo_rooty()
+            # Allow for the title bar and frame around the client area.
+            self.clicker.avoid_rect = (x - px(10), y - px(40),
+                                       x + root.winfo_width() + px(10),
+                                       y + root.winfo_height() + px(10))
+        except tk.TclError:
+            self.clicker.avoid_rect = None
+
+    def _later(self, name, ms, callback):
+        """Run ``callback`` after ``ms``, replacing any pending timer of that name."""
+        self._cancel(name)
+        def run():
+            self._jobs.pop(name, None)
+            callback()
+        self._jobs[name] = self.root.after(ms, run)
+
+    def _cancel(self, name):
+        job = self._jobs.pop(name, None)
+        if job:
+            self.root.after_cancel(job)
+
+    def _restart(self):
+        """Rebuild the window (used when the display scale changes)."""
+        self.restart = True
+        self.quit()
+
+    def quit(self):
+        self.clicker.stop()
+        self.listener.stop()
+        for name in list(self._jobs):
+            self._cancel(name)
+        config.save(self.settings)
+        self.root.destroy()
 
     # ---- settings ------------------------------------------------------
+    def _save_soon(self):
+        """Save shortly, so holding + on a number doesn't write the file 20 times."""
+        self._later("save", 400, lambda: config.save(self.settings))
+
+    def change(self, key, value):
+        """Called by the Settings view when a setting is changed."""
+        s = self.settings
+        s[key] = value
+        if key in ("rate_mode", "interval_unit"):
+            s["interval_value"] = config.clamp_interval(s["interval_value"], s["interval_unit"])
+            self._setup_rate()
+        elif key == "always_on_top":
+            self.root.attributes("-topmost", value)
+        elif key == "follow_system":
+            self._apply_theme()
+            self.panel.refresh()
+        self._refresh_labels()
+        self._sync_keys()
+        self._save_soon()
+        if key == "scale":
+            self._restart()
+
+    def _value_changed(self, key, value):
+        self.settings[key] = value
+        self._save_soon()
+
+    def _rate_changed(self, value):
+        self._value_changed("cps" if self.settings["rate_mode"] == "cps" else "interval_value",
+                            value)
+
+    def _setup_rate(self):
+        """Show the first row as clicks per second or as an interval."""
+        s = self.settings
+        if s["rate_mode"] == "cps":
+            self.rate.setup("CLICK RATE", s["cps"], 1, 200, "CPS")
+        else:
+            lo, hi = config.INTERVAL_RANGES[s["interval_unit"]]
+            self.rate.setup("CLICK EVERY", s["interval_value"], lo, hi,
+                            UNIT_LABELS[s["interval_unit"]])
+
+    def _refresh_labels(self):
+        """Update every label that names a hotkey or the click target."""
+        s = self.settings
+        start, stop = key_label(s["start_key"]), key_label(s["stop_key"])
+        hold = s["activation"] == "hold"
+        self.engage.set_sub(f"[ HOLD {start} ]" if hold else f"[ {start} ]")
+        esc = s["esc_stops"] and s["stop_key"] != "esc"
+        self.abort.set_sub(f"[ {stop} / ESC ]" if esc else f"[ {stop} ]")
+        if s["position_mode"] == "fixed":
+            spot = s["fixed_spot"]
+            target = f"FIXED SPOT {spot[0]}, {spot[1]}" if spot else "FIXED SPOT (NOT SET)"
+        else:
+            target = "CURSOR POSITION"
+        self.hint.config(text=f"TARGET = {target}\n{stop} ABORTS FROM ANY WINDOW")
+
+    def key_label(self, name):
+        return key_label(name)
+
     def toggle_settings(self):
         if self.panel_open:
             self.close_settings()
@@ -603,57 +345,304 @@ class App:
     def open_settings(self):
         self.panel_open = True
         self.root.focus_set()  # so arrow keys browse themes, not a number box
-        self.settings_panel.place(x=0, y=0, relwidth=1, relheight=1)
-        self.settings_panel.lift()
+        self.panel.place(x=0, y=0, relwidth=1, relheight=1)
+        self.panel.lift()
 
     def close_settings(self):
-        self.panel_open = False
-        self.settings_panel.place_forget()
-
-    def set_theme(self, key):
-        theme = get_theme(key)
-        if theme.key == self.theme_key:
+        if not self.panel_open:
             return
-        self.theme_key = theme.key
-        self.st.set_theme(theme)
-        self.settings_panel.select(theme.key)
-        set_title_bar(self.root, theme.dark)
-        self.settings["theme"] = theme.key
-        save_settings(self.settings)
+        self.panel_open = False
+        self.cancel_capture()
+        self.cancel_pick(refresh=False)
+        self.root.focus_set()   # commits a number still being typed
+        self.panel.place_forget()
+
+    # ---- themes --------------------------------------------------------
+    def _effective_theme(self):
+        s = self.settings
+        if s["follow_system"]:
+            dark = winutil.system_prefers_dark()
+            if dark is not None:
+                return s["dark_theme"] if dark else s["light_theme"]
+        return s["theme"]
+
+    def _apply_theme(self):
+        key = self._effective_theme()
+        if key != self.theme_key:
+            self.theme_key = key
+            self.st.set_theme(THEMES[key])
+            winutil.set_title_bar(self.root, THEMES[key].dark)
+        self.panel.mark_themes()
+
+    def pick_theme(self, key):
+        theme = get_theme(key)
+        s = self.settings
+        following = s["follow_system"] and winutil.system_prefers_dark() is not None
+        s["theme"] = theme.key
+        s["dark_theme" if theme.dark else "light_theme"] = theme.key
+        self._save_soon()
+        self._apply_theme()
+        if following:
+            self.panel.refresh()  # the hint names the light and dark picks
 
     def _browse_themes(self, step):
-        if not self.panel_open:
+        if not (self.panel_open and self.panel.tab == "theme"):
             return
         keys = list(THEMES)
         i = keys.index(self.theme_key) + step
         if 0 <= i < len(keys):
-            self.set_theme(keys[i])
+            self.pick_theme(keys[i])
+
+    def _watch_system(self):
+        """Follow Windows when it switches between light and dark."""
+        if self.settings["follow_system"]:
+            self._apply_theme()
+        self._later("system", 2000, self._watch_system)
+
+    # ---- choosing a hotkey ---------------------------------------------
+    def capture_key(self, setting):
+        if self.clicker.running:
+            return
+        self.capturing = setting
+        self.panel.refresh()
+
+    def cancel_capture(self):
+        self.capturing = None
+
+    def cancel_capture_and_refresh(self):
+        self.capturing = None
+        self.panel.refresh()
+
+    def _captured(self, name):
+        setting = self.capturing
+        if not setting or name is None:
+            return                    # not a usable key: keep waiting
+        self.capturing = None
+        if name != "esc":             # Esc cancels; it has its own switch
+            self.change(setting, name)
+        self.panel.refresh()
+
+    # ---- choosing the fixed spot ---------------------------------------
+    def pick_spot(self):
+        self.picking_left = 3
+        self.panel.refresh()
+        self._later("pick", 1000, self._pick_tick)
+
+    def _pick_tick(self):
+        self.picking_left -= 1
+        if self.picking_left > 0:
+            self._later("pick", 1000, self._pick_tick)
+        else:
+            x, y = self.clicker.pointer()
+            self.settings["fixed_spot"] = [int(x), int(y)]
+            self.change("position_mode", "fixed")
+        if self.panel_open:
+            self.panel.refresh()
+
+    def cancel_pick(self, refresh=True):
+        self._cancel("pick")
+        self.picking_left = 0
+        if refresh and self.panel_open:
+            self.panel.refresh()
+
+    # ---- profiles ------------------------------------------------------
+    def describe_values(self, v):
+        if v["rate_mode"] == "cps":
+            parts = [f"{v['cps']} per second"]
+        else:
+            parts = [f"every {v['interval_value']} {UNIT_LABELS[v['interval_unit']].lower()}"]
+        parts.append(v["button"].lower() + (" double" if v["click_type"] == "double" else ""))
+        parts.append("hold key" if v["activation"] == "hold" else f"{v['delay']}s delay")
+        if v["position_mode"] == "fixed":
+            parts.append("fixed spot")
+        return ", ".join(parts)
+
+    def save_profile(self, name):
+        """Save the current values under ``name``. Returns a message on failure."""
+        name = name.strip()
+        profiles = self.settings["profiles"]
+        if not name:
+            return "Type a name first."
+        if name not in profiles and len(profiles) >= config.MAX_PROFILES:
+            return f"{config.MAX_PROFILES} profiles is the limit. Delete one first."
+        self.rate.commit()
+        self.delay.commit()
+        profiles[name] = config.clean(self.settings, config.PROFILE_KEYS)
+        self._save_soon()
+        return None
+
+    def load_profile(self, name):
+        values = self.settings["profiles"].get(name)
+        if not values or self.clicker.running:
+            return
+        self.settings.update(config.clean(values, config.PROFILE_KEYS))
+        self._setup_rate()
+        self.button.set(self.settings["button"])
+        self.delay.setup("ARM DELAY", self.settings["delay"], 0, 30, "SEC")
+        self._refresh_labels()
+        self._sync_keys()
+        self._save_soon()
+        self.flash(f"> PROFILE LOADED // {name.upper()}")
+        self.panel.refresh()
+
+    def delete_profile(self, name):
+        self.settings["profiles"].pop(name, None)
+        self._save_soon()
+        self.panel.refresh()
+
+    # ---- about ---------------------------------------------------------
+    def open_updates(self):
+        winutil.open_url(UPDATE_URL)
+
+    def open_settings_folder(self):
+        winutil.open_folder(config.settings_dir())
+
+    def reset_settings(self):
+        fresh = config.clean({})
+        fresh["profiles"] = self.settings["profiles"]
+        self.settings = fresh
+        self._restart()
+
+    # ---- the key listener (runs on its own thread) -----------------------
+    def _sync_keys(self):
+        s = self.settings
+        stop_vks = {key_vk(s["stop_key"])}
+        if s["esc_stops"]:
+            stop_vks.add(key_vk("esc"))
+        self._keys = Keys(start=s["start_key"], stop=s["stop_key"], esc=s["esc_stops"],
+                          start_stops=s["start_key_stops"] or s["start_key"] == s["stop_key"],
+                          hold=s["activation"] == "hold", block=s["block_stop_key"],
+                          stop_vks=frozenset(v for v in stop_vks if v))
+
+    def _on_press(self, key):
+        name = key_name(key)
+        now = time.monotonic()
+        # A held key repeats its press. Treat a press as "still held" unless
+        # the key was released or has been quiet for a while (a missed release).
+        held = name in self._pressed and now - self._pressed[name] < 1.5
+        self._pressed[name] = now
+        if self.capturing:
+            if not held:
+                self.events.put(("capture", name))
+            return
+        k = self._keys
+        if self.clicker.running:
+            stops = name == k.stop or (name == "esc" and k.esc)
+            toggles = name == k.start and k.start_stops and not k.hold and not held
+            if stops or toggles:
+                self.clicker.stop()
+        elif name == k.start and not held:
+            if k.hold:
+                self._hold_down = True
+            self.events.put(("start", k.hold))
+
+    def _on_release(self, key):
+        name = key_name(key)
+        self._pressed.pop(name, None)
+        k = self._keys
+        if k.hold and name == k.start:
+            self._hold_down = False
+            self.clicker.stop()
+
+    def _win32_filter(self, msg, data):
+        """Windows only: called for every key before other programs see it.
+
+        Used for "block the stop key while clicking": the stop key ends the
+        run here and is then swallowed until it is released. This must never
+        raise, apart from the deliberate suppress_event() at the end.
+        """
+        swallow = False
+        try:
+            vk = data.vkCode
+            if self._swallow_vk == vk:
+                swallow = True
+                if msg in (0x0101, 0x0105):          # WM_KEYUP, WM_SYSKEYUP
+                    self._swallow_vk = None
+            elif (msg in (0x0100, 0x0104)            # WM_KEYDOWN, WM_SYSKEYDOWN
+                  and self._keys.block and vk in self._keys.stop_vks
+                  and self.clicker.running and not self.capturing):
+                self.clicker.stop()
+                self._swallow_vk = vk
+                swallow = True
+        except Exception:
+            swallow = False
+        if swallow:
+            self.listener.suppress_event()
+        return True
+
+    def _poll(self):
+        """Act on key presses reported by the listener thread."""
+        try:
+            while True:
+                kind, value = self.events.get_nowait()
+                if kind == "capture":
+                    self._captured(value)
+                elif self._typing_a_hotkey():
+                    pass                    # a letter typed into one of our boxes
+                elif value:                 # start, hold mode
+                    if self._hold_down:
+                        self.start(from_hold=True)
+                else:
+                    self.start()
+        except queue.Empty:
+            pass
+        self._later("poll", 15, self._poll)
+
+    def _typing_a_hotkey(self):
+        """True if the start key is a letter or number and the user is typing
+        in one of this window's boxes, where it should just be typed."""
+        if len(self.settings["start_key"]) != 1:
+            return False
+        try:
+            return isinstance(self.root.focus_get(), tk.Entry)
+        except (KeyError, tk.TclError):
+            return False
 
     # ---- controls ------------------------------------------------------
-    def _on_key(self, key):
-        if key in STOP_KEYS:
-            self.clicker.stop()
-        elif key == START_HOTKEY:
-            self.root.after(0, self.start)
+    def flash(self, text, seconds=2.5):
+        """Show a message on the status line for a moment."""
+        self._flash_text, self._flash_until = text, time.perf_counter() + seconds
 
-    def start(self):
+    def start(self, from_hold=False):
         if self.clicker.running:
+            return
+        s = self.settings
+        hold = s["activation"] == "hold"
+        if hold and not from_hold:
+            self.flash(f"> HOLD {key_label(s['start_key'])} TO CLICK")
+            return
+        fixed = s["position_mode"] == "fixed"
+        if fixed and not s["fixed_spot"]:
+            self.flash("> NO FIXED SPOT SET // SEE SETTINGS")
             return
         self.close_settings()  # show the dial while it runs
         self.rate_samples.clear()
+        self._flash_until = 0.0
         # Pick up any value still being typed, and take focus out of the
         # field so keystrokes don't land in it while clicking.
-        cps, delay = self.cps.commit(), self.delay.commit()
+        self.rate.commit()
+        self.delay.commit()
         self.root.focus_set()
-        self.clicker.start(BUTTONS[self.button.value], cps, delay)
+        self._update_avoid_rect()
+        self.clicker.start(Run(
+            button=s["button"],
+            interval=config.interval_seconds(s),
+            delay=0 if hold else s["delay"],
+            double=s["click_type"] == "double",
+            fixed_spot=s["fixed_spot"] if fixed else None,
+            max_clicks=s["max_clicks"] if s["limit_clicks"] else 0,
+            max_seconds=s["max_minutes"] * 60 if s["limit_minutes"] else 0,
+            corner_stop=s["corner_stop"],
+            avoid_window=s["avoid_own_window"],
+        ))
+        if hold and not self._hold_down:
+            self.clicker.stop()   # the key was released while we were starting
+        if s["mini_while_clicking"] and not self.mini_on:
+            self.set_mini(True)
+            self._auto_mini = True
 
     def stop(self):
         self.clicker.stop()
-
-    def quit(self):
-        self.clicker.stop()
-        self.listener.stop()
-        self.root.destroy()
 
     # ---- animation loop -------------------------------------------------
     def _tick(self):
@@ -661,7 +650,21 @@ class App:
         now = time.perf_counter()
         c = self.clicker
         state = c.state
+        s = self.settings
         t = self.st.theme
+        motion = not s["reduce_motion"]
+        self._update_avoid_rect()
+
+        # React once when a run starts or ends.
+        if state != self._last_state:
+            was, self._last_state = self._last_state, state
+            if state == "clicking" and s["sounds"]:
+                winutil.beep(self.root, "start")
+            if state in ("stopped", "cancelled"):
+                if was == "clicking" and s["sounds"]:
+                    winutil.beep(self.root, "stop")
+                if self._auto_mini:
+                    self.set_mini(False)
 
         # Measured clicks per second over the last second.
         self.rate_samples.append((now, c.clicks))
@@ -672,32 +675,71 @@ class App:
             (t0, n0), (t1, n1) = self.rate_samples[0], self.rate_samples[-1]
             rate = (n1 - n0) / max(1e-6, t1 - t0)
 
-        blink = (self.frame_no // 15) % 2 == 0
-        cursor = "▌" if blink else " "
+        start, stop = key_label(s["start_key"]), key_label(s["stop_key"])
+        hold = s["activation"] == "hold"
         if state == "countdown":
             color = t.arm
-            text = f"> ARMING // MOVE CURSOR TO TARGET{cursor}"
+            text = "> ARMING // MOVE CURSOR TO TARGET"
+            if s["position_mode"] == "fixed":
+                text = "> ARMING // TARGET IS THE FIXED SPOT"
+            short = f"ARMING {max(0.0, c.go_time - now):.1f}"
         elif state == "clicking":
             color = t.fire
-            text = f"> FIRING // PRESS SPACE TO ABORT{cursor}"
+            if c.blocked:
+                text, short = "> HOLDING // POINTER IS OVER THIS WINDOW", "HOLDING"
+            else:
+                text = (f"> FIRING // RELEASE {start} TO STOP" if hold
+                        else f"> FIRING // PRESS {stop} TO ABORT")
+                short = self._pace(c, now, rate)
         elif state == "stopped":
             color = t.done
-            text = f"> SEQUENCE COMPLETE // {c.clicks} CLICKS{cursor}"
+            text, short = {
+                "clicks": ("> CLICK LIMIT REACHED", "CLICK LIMIT"),
+                "time": ("> TIME LIMIT REACHED", "TIME LIMIT"),
+                "corner": ("> CORNER STOP", "CORNER STOP"),
+                "error": ("> STOPPED // CLICKING FAILED", "FAILED"),
+            }.get(c.reason, ("> SEQUENCE COMPLETE", "STOPPED"))
+            if c.reason != "error":
+                text += f" // {c.clicks} CLICKS"
         elif state == "cancelled":
             color = t.muted
-            text = f"> ARMING CANCELLED{cursor}"
+            text, short = "> ARMING CANCELLED", "CANCELLED"
         else:
             color = t.accent
-            text = f"> STANDBY // PRESS ENGAGE OR F6{cursor}"
-        self.status.config(text=text, fg=color)
-        self.online.config(fg=t.done if blink or state != "clicking" else t.fire)
+            text = (f"> STANDBY // HOLD {start} TO CLICK" if hold
+                    else f"> STANDBY // PRESS ENGAGE OR {start}")
+            short = "STANDBY"
+        if now < self._flash_until and state not in ("countdown", "clicking"):
+            text = self._flash_text
 
-        self._draw_reactor(state, color, now, rate)
-        self.root.after(33, self._tick)
+        blink = (self.frame_no // 15) % 2 == 0 if motion else True
+        cursor = ("▌" if blink else " ") if motion else ""
+        self.status.config(text=text + cursor, fg=color)
+        self.online.config(fg=t.done if state != "clicking" or (motion and blink) else t.fire)
 
-    def _draw_reactor(self, state, color, now, rate):
-        cv, s = self.reactor, self.SIZE
-        theme = self.st.theme
+        if self.mini_on:
+            self.mini_dot.config(fg=color)
+            self.mini_count.config(text=f"{c.clicks:05d}")
+            self.mini_status.config(text=short, fg=color)
+        elif not self.panel_open:
+            self._draw_reactor(state, color, now, rate, motion)
+
+        busy = state in ("countdown", "clicking")
+        self._later("tick", 33 if motion else (100 if busy else 250), self._tick)
+
+    @staticmethod
+    def _pace(c, now, rate):
+        """What to show for speed: the measured rate, or time to the next click."""
+        if c.interval < 1.5:
+            return f"{rate:5.1f} CPS"
+        left = max(0.0, c.next_click - now)
+        if left < 60:
+            return f"NEXT {left:4.1f}S"
+        return f"NEXT {int(left // 60)}:{int(left % 60):02d}"
+
+    def _draw_reactor(self, state, color, now, rate, motion):
+        st, cv, s = self.st, self.reactor, self.SIZE
+        theme = st.theme
         bg = theme.bg
         cx = cy = s / 2
         cv.delete("all")
@@ -705,92 +747,87 @@ class App:
 
         # Faint targeting grid.
         for r in (118, 66, 40):
-            cv.create_oval(cx - r, cy - r, cx + r, cy + r, outline=theme.grid)
-        cv.create_line(cx - 124, cy, cx - 84, cy, fill=theme.grid)
-        cv.create_line(cx + 84, cy, cx + 124, cy, fill=theme.grid)
-        cv.create_line(cx, cy - 124, cx, cy - 84, fill=theme.grid)
-        cv.create_line(cx, cy + 84, cx, cy + 124, fill=theme.grid)
+            cv.create_oval(cx - r, cy - r, cx + r, cy + r, outline=theme.grid, width=st.w(1))
+        for x0, y0, x1, y1 in ((-124, 0, -84, 0), (84, 0, 124, 0),
+                               (0, -124, 0, -84), (0, 84, 0, 124)):
+            cv.create_line(cx + x0, cy + y0, cx + x1, cy + y1, fill=theme.grid, width=st.w(1))
 
-        # Tick ring with a rotating sweep.
+        # Tick ring, with a rotating sweep unless motion is reduced.
         speed = {"clicking": 360, "countdown": 120}.get(state, 40)
         sweep = (t * speed) % 360
         n = 72
         for i in range(n):
             ang = i * 360 / n
-            behind = (sweep - ang) % 360
-            glow = max(0.0, 1 - behind / 90)
+            glow = max(0.0, 1 - ((sweep - ang) % 360) / 90) if motion else 0.0
             base = 0.22 if i % 6 else 0.4
             col = mix(bg, color, base + (1 - base) * glow)
             r1 = 100 if i % 6 == 0 else 104
             a = math.radians(ang - 90)
             cv.create_line(cx + r1 * math.cos(a), cy + r1 * math.sin(a),
                            cx + 112 * math.cos(a), cy + 112 * math.sin(a),
-                           fill=col, width=2)
+                           fill=col, width=st.w(2))
 
         # Main arc ring.
         r = 90
         box = (cx - r, cy - r, cx + r, cy + r)
-        cv.create_oval(*box, outline=mix(bg, color, 0.18), width=6)
+        thick = st.w(6)
+        cv.create_oval(*box, outline=mix(bg, color, 0.18), width=thick)
         if state == "countdown":
             remaining = max(0.0, self.clicker.go_time - now)
             frac = remaining / self.clicker.delay if self.clicker.delay else 0
             cv.create_arc(*box, start=90, extent=-359.9 * frac, style="arc",
-                          outline=color, width=6)
+                          outline=color, width=thick)
         elif state == "clicking":
-            spin = -(t * 220) % 360
-            for k in range(3):
-                cv.create_arc(*box, start=spin + k * 120, extent=70, style="arc",
-                              outline=color, width=6)
-        else:
+            if motion:
+                spin = -(t * 220) % 360
+                for k in range(3):
+                    cv.create_arc(*box, start=spin + k * 120, extent=70, style="arc",
+                                  outline=color, width=thick)
+            else:
+                cv.create_oval(*box, outline=color, width=thick)
+        elif motion:
             breathe = 0.5 + 0.5 * math.sin(t * 2)
             cv.create_arc(*box, start=-(t * 30) % 360, extent=40, style="arc",
-                          outline=mix(bg, color, 0.5 + 0.5 * breathe), width=6)
+                          outline=mix(bg, color, 0.5 + 0.5 * breathe), width=thick)
 
         # Inner core.
         ri = 74
-        pulse = 0.5 + 0.5 * math.sin(t * (14 if state == "clicking" else 3))
+        pulse = 0.5 + 0.5 * math.sin(t * (14 if state == "clicking" else 3)) if motion else 0.4
         cv.create_oval(cx - ri, cy - ri, cx + ri, cy + ri,
                        fill=mix(bg, color, 0.05 + 0.05 * pulse),
-                       outline=mix(bg, color, 0.45), width=1)
+                       outline=mix(bg, color, 0.45), width=st.w(1))
 
         # Centre readout.
+        c = self.clicker
         if state == "countdown":
-            big = f"{max(0.0, self.clicker.go_time - now):.1f}"
+            big = f"{max(0.0, c.go_time - now):.1f}"
             top, bottom = "T-MINUS", "SECONDS"
         else:
-            big = f"{self.clicker.clicks:05d}"
-            top = f"{rate:5.1f} CPS" if state == "clicking" else "TOTAL"
+            big = f"{c.clicks:05d}"
             bottom = "CLICKS"
+            if state != "clicking":
+                top = "TOTAL"
+            elif c.blocked:
+                top = "HOLDING"
+            else:
+                top = self._pace(c, now, rate)
+        size = 30 if len(big) <= 5 else 24 if len(big) == 6 else 20
         cv.create_text(cx, cy - 32, text=top, fill=color, font=(self.mono, 9, "bold"))
         cv.create_text(cx, cy + 2, text=big,
                        fill=theme.text if state != "clicking" else color,
-                       font=(self.mono, 30, "bold"))
+                       font=(self.mono, size, "bold"))
         cv.create_text(cx, cy + 34, text=bottom, fill=color, font=(self.mono, 9, "bold"))
-
-
-def set_title_bar(root, dark):
-    """Match the Windows 10/11 title bar to the theme (dark or light)."""
-    if sys.platform != "win32":
-        return
-    try:
-        import ctypes
-        hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
-        value = ctypes.c_int(1 if dark else 0)
-        for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (new, old)
-            if ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                    hwnd, attr, ctypes.byref(value), ctypes.sizeof(value)) == 0:
-                break
-        # Ask Windows to redraw the frame so a theme change shows at once:
-        # SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED.
-        ctypes.windll.user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0020)
-    except Exception:
-        pass
+        st.finish(cv)
 
 
 def main():
-    root = tk.Tk()
-    App(root)
-    root.mainloop()
+    winutil.enable_sharp_rendering()
+    while True:
+        root = tk.Tk()
+        app = App(root, config.load())
+        root.mainloop()
+        if not app.restart:
+            break
 
 
 if __name__ == "__main__":
