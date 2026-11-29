@@ -66,6 +66,10 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 ; Downloaded during setup (see [Code]), then copied into place.
 Source: "{tmp}\{#MyAppExe}"; DestDir: "{app}"; Flags: external ignoreversion
 
+[UninstallDelete]
+; The app keeps its settings (the chosen theme) here; remove them on uninstall.
+Type: filesandordirs; Name: "{userappdata}\MouseClicker"
+
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"; Tasks: desktopicon

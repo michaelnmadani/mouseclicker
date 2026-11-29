@@ -13,6 +13,29 @@ A small desktop app that rapidly clicks your mouse until you press the **space b
 
 Clicks happen wherever the mouse pointer is. The window stays on top, and the circular display shows the countdown, live click count and measured rate.
 
+## Themes and settings
+
+Click the **cog** at the bottom right to open Settings and pick one of **20 themes**.
+The change shows straight away and is remembered next time. In Settings, the arrow
+keys step through the themes and Esc closes the panel.
+
+![The settings cog and the theme picker](docs/settings.png)
+
+![All 20 themes](docs/themes.png)
+
+- 15 dark themes, 3 light ones (Daylight, Ice Station, Retro LCD), and two made for
+  accessibility: **Clear Signal** uses colours that stay distinct with
+  colour-blindness, and **High Contrast** is black and white with strong borders.
+- The choice is saved in `%APPDATA%\MouseClicker\settings.json` on Windows
+  (`~/.config/MouseClicker` on Linux, `~/Library/Application Support/MouseClicker`
+  on macOS). Uninstalling removes it.
+- Themes live in `themes.py`: ten colours each. After adding or changing one, run
+  `python tools/check_themes.py`, which checks every text colour is readable
+  against its background.
+
+Other settings that are planned but not built are in
+[docs/settings-plan.md](docs/settings-plan.md), along with a review of the app.
+
 ## Install on Windows
 
 Mouse Clicker is free. Get **MouseClickerSetup.exe** from the Software section of

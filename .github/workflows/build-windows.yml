@@ -40,6 +40,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
 
+      - name: Check theme colours are readable
+        run: python tools/check_themes.py
+
       - name: Build app
         run: pyinstaller --onefile --windowed --name MouseClicker mouseclicker.py
 
