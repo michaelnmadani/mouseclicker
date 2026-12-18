@@ -102,10 +102,15 @@ latest public release, which doesn't exist yet.
 
 ## Releasing
 
-There are two kinds of release, published by pushing a tag. GitHub Actions does
-the rest.
+**A new app version** (any time you change the app). Easiest, from the browser:
 
-**A new app version** (any time you change the app):
+1. Open the repo's **Actions** tab and pick **Build Windows EXE** on the left.
+2. Click **Run workflow**, type the version (for example `1.0.0`) in the box, and
+   click the green **Run workflow** button.
+3. After about a minute the release appears under **Releases**, with
+   `MouseClicker.exe`, `MouseClicker.exe.sha256` and `version.txt` attached.
+
+Or push a tag from your own computer, which does the same:
 
 ```bash
 git tag v1.3.0
@@ -114,10 +119,15 @@ git tag v1.3.0
 git push origin v1.3.0
 ```
 
-This publishes `MouseClicker.exe`, `MouseClicker.exe.sha256` and `version.txt`
-as the **latest** release. Everyone who runs the installer from then on gets it.
+A release you make by hand on the **Releases** page with a `v` tag also works:
+the build attaches the files to it.
 
-**A new installer** (only when `installer/MouseClickerSetup.iss` changes):
+App releases are marked **latest**, so
+`https://github.com/michaelnmadani/mouseclicker/releases/latest` always shows the
+newest one, and everyone who runs the installer from then on gets it. While the
+repo is private, only people with access to it can download the files.
+
+**A new installer** (only when `installer/MouseClickerSetup.iss` changes), by tag:
 
 ```bash
 git tag installer-v2
