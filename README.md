@@ -63,21 +63,26 @@ What was built, what hasn't been tried on Windows yet, and what was left out is 
 After adding or changing a theme, run `python tools/check_themes.py`. It checks every
 text colour against its background and fails if any is hard to read.
 
-## Install on Windows
+## Download for Windows
 
-Mouse Clicker is free. Get **MouseClickerSetup.exe** from the Software section of
-Mike's website. It's a small installer that downloads the newest
-`MouseClicker.exe` from this repo's latest GitHub Release, checks its SHA-256
-against the published checksum, and installs it for the current user (no admin
-rights needed). It adds a Start menu shortcut, an optional desktop shortcut and
-an uninstaller. Run setup again any time to upgrade to the newest version.
+Mouse Clicker is free. Download **MouseClicker.exe** from the
+[latest release](https://github.com/michaelnmadani/mouseclicker/releases/latest)
+and double-click it. There's nothing to install. This direct link always gets
+the newest version:
+<https://github.com/michaelnmadani/mouseclicker/releases/latest/download/MouseClicker.exe>
 
 The app isn't code-signed, so Windows SmartScreen may show "Windows protected
 your PC". Choose **More info → Run anyway**. The warning fades as more people
-install it without problems.
+run it without problems.
 
-> The installer downloads without signing in, so this repository's releases must
-> be public for it to work.
+### The web installer (later)
+
+`installer/MouseClickerSetup.iss` builds **MouseClickerSetup.exe**, a small
+installer that downloads the newest `MouseClicker.exe` from the latest release,
+checks its SHA-256 against the published checksum, and installs it for the
+current user (no admin rights needed), with a Start menu shortcut, an optional
+desktop shortcut and an uninstaller. It isn't published yet. It downloads
+without signing in, so it only works while this repository is public.
 
 ## Testing the installer before a release
 
@@ -124,8 +129,8 @@ the build attaches the files to it.
 
 App releases are marked **latest**, so
 `https://github.com/michaelnmadani/mouseclicker/releases/latest` always shows the
-newest one, and everyone who runs the installer from then on gets it. While the
-repo is private, only people with access to it can download the files.
+newest one, and everyone who runs the installer from then on gets it. Release
+files can be downloaded by anyone only while the repository is public.
 
 **A new installer** (only when `installer/MouseClickerSetup.iss` changes), by tag:
 
