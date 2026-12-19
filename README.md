@@ -110,8 +110,9 @@ latest public release, which doesn't exist yet.
 **A new app version** (any time you change the app). Easiest, from the browser:
 
 1. Open the repo's **Actions** tab and pick **Build Windows EXE** on the left.
-2. Click **Run workflow**, type the version (for example `1.0.0`) in the box, and
-   click the green **Run workflow** button.
+2. Click the grey **Run workflow** button on the right. In the panel that drops
+   down, type the version (for example `1.0.0`) in the box, which is required,
+   then click the green **Run workflow** button at the bottom of the panel.
 3. After about a minute the release appears under **Releases**, with
    `MouseClicker.exe`, `MouseClicker.exe.sha256` and `version.txt` attached.
 

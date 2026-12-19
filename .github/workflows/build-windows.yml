@@ -5,6 +5,7 @@ name: Build Windows EXE
 # Publishing an app release (MouseClicker.exe, its .sha256 and version.txt,
 # marked "latest", which is where the installer downloads from), any of:
 #   - Actions -> Build Windows EXE -> Run workflow, with a version such as 1.0.0
+#     (the version box is required; every push already builds without publishing)
 #   - pushing a tag such as v1.3.0
 #   - creating a release on the Releases page with a tag such as v1.3.0
 #     (the build then attaches the files to it)
@@ -21,9 +22,9 @@ on:
   workflow_dispatch:
     inputs:
       release:
-        description: "Publish a release with this version, for example 1.0.0. Leave empty to only build."
-        required: false
-        default: ""
+        description: "Version to publish, for example 1.0.0 (required)"
+        required: true
+        type: string
 
 permissions:
   contents: write   # needed only to create releases
