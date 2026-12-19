@@ -127,8 +127,14 @@ jobs:
           $exists = $false
           try { gh release view $env:APP_TAG *> $null; $exists = ($LASTEXITCODE -eq 0) } catch { }
           if ($exists) {
-            # The release already exists (made on the Releases page): attach the files.
+            # The release already exists (made on the Releases page): attach the
+            # files, and add the download notes if it was published without any.
             gh release upload $env:APP_TAG @files --clobber
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $body = gh release view $env:APP_TAG --json body --jq .body
+            if ([string]::IsNullOrWhiteSpace("$body")) {
+              gh release edit $env:APP_TAG --notes-file dist/release-notes.md
+            }
           } else {
             gh release create $env:APP_TAG @files --target $env:GITHUB_SHA `
               --title "Mouse Clicker $env:APP_VERSION" --notes-file dist/release-notes.md --latest
